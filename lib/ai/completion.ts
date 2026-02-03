@@ -2,16 +2,29 @@ import type { Message } from '@/types/chat';
 import type { AgentConfig } from '@/types/agent';
 import { getMessages } from '@/lib/db/schema';
 import { getWrappedOpenAI } from '@/lib/braintrust/client';
+import { tracedWithSpan } from '@/lib/braintrust/tracer';
 import OpenAI from 'openai';
 
 // Get Braintrust-wrapped OpenAI client for automatic logging
 const openai = getWrappedOpenAI();
 
-export async function buildMessages(
-  conversationId: string,
-  userMessage: string,
-  config: AgentConfig
-): Promise<OpenAI.Chat.ChatCompletionMessageParam[]> {
+export const buildMessages = tracedWithSpan(
+  'buildMessages',
+  async (
+    span,
+    conversationId: string,
+    userMessage: string,
+    config: AgentConfig
+  ): Promise<OpenAI.Chat.ChatCompletionMessageParam[]> => {
+    if (span) {
+      span.log({
+        input: {
+          conversationId,
+          userMessage,
+          systemPromptLength: config.systemPrompt.length,
+        },
+      });
+    }
   // Get message history from database
   const history = getMessages(conversationId);
   
@@ -43,25 +56,62 @@ export async function buildMessages(
     }
   });
   
-  // Add new user message
-  messages.push({
-    role: 'user',
-    content: userMessage,
-  });
-  
-  return messages;
-}
+    // Add new user message
+    messages.push({
+      role: 'user',
+      content: userMessage,
+    });
 
-export async function createCompletion(
-  messages: OpenAI.Chat.ChatCompletionMessageParam[],
-  config: AgentConfig
-): Promise<string> {
-  const completion = await openai.chat.completions.create({
-    model: config.model,
-    messages,
-    temperature: config.temperature,
-    max_completion_tokens: 512,
-  });
-  
-  return completion.choices[0]?.message?.content || '';
-}
+    if (span) {
+      span.log({
+        output: {
+          messageCount: messages.length,
+          hasSystemMessage: !!systemMessage,
+        },
+      });
+    }
+
+    return messages;
+  }
+);
+
+export const createCompletion = tracedWithSpan(
+  'createCompletion',
+  async (
+    span,
+    messages: OpenAI.Chat.ChatCompletionMessageParam[],
+    config: AgentConfig
+  ): Promise<string> => {
+    if (span) {
+      span.log({
+        input: {
+          messageCount: messages.length,
+          model: config.model,
+          temperature: config.temperature,
+          lastUserMessage: messages[messages.length - 1]?.content,
+        },
+      });
+    }
+
+    const completion = await openai.chat.completions.create({
+      model: config.model,
+      messages,
+      temperature: config.temperature,
+      max_completion_tokens: 512,
+    });
+
+    const content = completion.choices[0]?.message?.content || '';
+
+    if (span) {
+      span.log({
+        output: content,
+        metadata: {
+          usage: completion.usage,
+          finishReason: completion.choices[0]?.finish_reason,
+        },
+      });
+    }
+
+    return content;
+  }
+);
