@@ -16,9 +16,9 @@ export function initBraintrust() {
   }
   
   try {
-    braintrustLogger = initLogger({ 
+    braintrustLogger = initLogger({
       projectName,
-      apiKey 
+      apiKey
     });
     console.log('Braintrust logger initialized successfully');
     return braintrustLogger;
