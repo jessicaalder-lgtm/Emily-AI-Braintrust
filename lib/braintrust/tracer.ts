@@ -1,4 +1,4 @@
-import { wrapTraced, traced as braintrustTraced } from 'braintrust';
+import { wrapTraced, traced as braintrustTraced, startSpan } from 'braintrust';
 import { getBraintrustLogger } from './client';
 
 // Type for Braintrust span object
@@ -7,6 +7,7 @@ interface BraintrustSpan {
     input?: unknown;
     output?: unknown;
     metadata?: Record<string, unknown>;
+    metrics?: Record<string, unknown>;
     tags?: string[];
   }): void;
 }
@@ -46,10 +47,19 @@ export function traced<T extends (...args: never[]) => Promise<unknown>>(
  *   span.log({ metadata: { key: 'value' } });
  *   return result;
  * });
+ * 
+ * Or with metadata that will be inherited by child spans:
+ * const fn = tracedWithSpan('functionName', async (span, arg1, arg2) => {
+ *   // ...
+ * }, { metadata: { useCase: 'assistant' } });
  */
 export function tracedWithSpan<Args extends unknown[], Result>(
   name: string,
-  fn: (span: BraintrustSpan | null, ...args: Args) => Promise<Result>
+  fn: (span: BraintrustSpan | null, ...args: Args) => Promise<Result>,
+  options?: {
+    metadata?: Record<string, unknown>;
+    tags?: string[];
+  }
 ): (...args: Args) => Promise<Result> {
   const logger = getBraintrustLogger();
   
@@ -63,12 +73,105 @@ export function tracedWithSpan<Args extends unknown[], Result>(
     return async (...args: Args) => {
       return braintrustTraced(
         async (span) => fn(span as BraintrustSpan, ...args),
-        { name }
+        { 
+          name,
+          ...(options?.metadata && { metadata: options.metadata }),
+          ...(options?.tags && { tags: options.tags }),
+        }
       );
     };
   } catch (error) {
     console.error('Failed to wrap function with span tracing:', error);
     return async (...args: Args) => fn(null, ...args);
+  }
+}
+
+// Extended span interface for LLM spans
+interface LLMSpan extends BraintrustSpan {
+  end(): void;
+}
+
+/**
+ * Creates a manually controlled LLM span with custom metadata.
+ * Use this when you need full control over metadata on an LLM span.
+ *
+ * Usage:
+ * const span = createLLMSpan('Chat Completion', { useCase: 'assistant' });
+ * span.log({ input: messages });
+ * const result = await openai.chat.completions.create({ ... });
+ * span.log({ output: result.choices, metadata: { tokens: result.usage } });
+ * span.end();
+ */
+export function createLLMSpan(
+  name: string,
+  metadata?: Record<string, unknown>
+): LLMSpan | null {
+  const logger = getBraintrustLogger();
+
+  if (!logger) {
+    return null;
+  }
+
+  try {
+    const span = startSpan({
+      name,
+      spanAttributes: { type: 'llm' },
+      event: metadata ? { metadata } : undefined,
+    });
+    return span as unknown as LLMSpan;
+  } catch (error) {
+    console.error('Failed to create LLM span:', error);
+    return null;
+  }
+}
+
+/**
+ * Executes an async function within an LLM span that has custom metadata.
+ * Automatically handles span lifecycle (creation, input/output logging, ending).
+ *
+ * Usage:
+ * const result = await withLLMSpan(
+ *   'Chat Completion',
+ *   { useCase: 'assistant', feature: 'chat' },
+ *   async (span) => {
+ *     span.log({ input: messages });
+ *     const completion = await openai.chat.completions.create({ ... });
+ *     span.log({
+ *       output: completion.choices,
+ *       metadata: { model: config.model, tokens: completion.usage }
+ *     });
+ *     return completion;
+ *   }
+ * );
+ */
+export async function withLLMSpan<T>(
+  name: string,
+  metadata: Record<string, unknown>,
+  fn: (span: LLMSpan) => Promise<T>
+): Promise<T> {
+  const logger = getBraintrustLogger();
+
+  if (!logger) {
+    // Create a no-op span for when logging is disabled
+    const noopSpan: LLMSpan = {
+      log: () => {},
+      end: () => {},
+    };
+    return fn(noopSpan);
+  }
+
+  // Only include event if metadata has keys
+  const hasMetadata = Object.keys(metadata).length > 0;
+  const span = startSpan({
+    name,
+    spanAttributes: { type: 'llm' },
+    ...(hasMetadata && { event: { metadata } }),
+  });
+
+  try {
+    return await fn(span as unknown as LLMSpan);
+  } finally {
+    span.end();
   }
 }
 
@@ -89,7 +192,7 @@ export const tracedMessageProcessing = tracedWithSpan(
         tags: ['message-processing', 'chat'],
       });
     }
-    
+
     return { conversationId, message };
   }
 );

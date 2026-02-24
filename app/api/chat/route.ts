@@ -4,18 +4,22 @@ import { buildMessages } from '@/lib/ai/completion';
 import { getEmilyConfig } from '@/lib/ai/emily';
 import { createMessage, updateConversationTimestamp } from '@/lib/db/schema';
 import { nanoid } from 'nanoid';
+import { randomUUID } from 'crypto';
 import { tracedWithSpan } from '@/lib/braintrust/tracer';
 
 // Traced handler for chat requests
 const handleChatRequest = tracedWithSpan(
   'chat-api',
   async (span, conversationId: string, message: string) => {
+    const caseId = randomUUID();
+
     if (span) {
       span.log({
         input: {
           conversationId,
           userMessage: message,
         },
+        metadata: { case_id: caseId },
         tags: ['chat-request', 'api'],
       });
     }
@@ -29,8 +33,8 @@ const handleChatRequest = tracedWithSpan(
     // Build message history with system prompt
     const messages = await buildMessages(conversationId, message, config);
 
-    // Create streaming response
-    const stream = await createStreamingResponse(messages, config);
+    // Create streaming response with shared caseId
+    const stream = await createStreamingResponse(messages, config, caseId);
     
     // Collect the full response in the background to save to database
     const messageId = nanoid();
