@@ -4,43 +4,51 @@ import { buildMessages } from '@/lib/ai/completion';
 import { getEmilyConfig } from '@/lib/ai/emily';
 import { createMessage, updateConversationTimestamp } from '@/lib/db/schema';
 import { nanoid } from 'nanoid';
+import { randomUUID } from 'crypto';
+import { tracedWithSpan } from '@/lib/braintrust/tracer';
 
-export async function POST(request: NextRequest) {
-  try {
-    const { conversationId, message } = await request.json();
-    
-    if (!conversationId || !message) {
-      return new Response(
-        JSON.stringify({ error: 'Missing conversationId or message' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
+// Traced handler for chat requests
+const handleChatRequest = tracedWithSpan(
+  'chat-api',
+  async (span, conversationId: string, message: string) => {
+    const caseId = randomUUID();
+
+    if (span) {
+      span.log({
+        input: {
+          conversationId,
+          userMessage: message,
+        },
+        metadata: { case_id: caseId },
+        tags: ['chat-request', 'api'],
+      });
     }
-    
+
     // Get Emily's configuration
     const config = getEmilyConfig();
-    
+
     // Save user message to database
     createMessage(conversationId, 'user', message);
-    
+
     // Build message history with system prompt
     const messages = await buildMessages(conversationId, message, config);
-    
-    // Create streaming response
-    const stream = await createStreamingResponse(messages, config);
+
+    // Create streaming response with shared caseId
+    const stream = await createStreamingResponse(messages, config, caseId);
     
     // Collect the full response in the background to save to database
     const messageId = nanoid();
     let fullContent = '';
-    
+
     const transformStream = new TransformStream({
       async transform(chunk, controller) {
         // Forward the chunk to the client
         controller.enqueue(chunk);
-        
+
         // Parse the chunk to accumulate content
         const text = new TextDecoder().decode(chunk);
         const lines = text.split('\n');
-        
+
         for (const line of lines) {
           if (line.startsWith('data: ')) {
             try {
@@ -59,8 +67,26 @@ export async function POST(request: NextRequest) {
         }
       },
     });
-    
-    return new Response(stream.pipeThrough(transformStream), {
+
+    return stream.pipeThrough(transformStream);
+  }
+);
+
+export async function POST(request: NextRequest) {
+  try {
+    const { conversationId, message } = await request.json();
+
+    if (!conversationId || !message) {
+      return new Response(
+        JSON.stringify({ error: 'Missing conversationId or message' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Handle the request with tracing
+    const stream = await handleChatRequest(conversationId, message);
+
+    return new Response(stream, {
       headers: {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
