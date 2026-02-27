@@ -1,8 +1,10 @@
-import { initLogger, wrapOpenAI } from 'braintrust';
+import { initLogger, wrapOpenAI, wrapAnthropic } from 'braintrust';
 import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 
 let braintrustLogger: ReturnType<typeof initLogger> | null = null;
 let wrappedOpenAI: OpenAI | null = null;
+let wrappedAnthropic: Anthropic | null = null;
 
 export function initBraintrust() {
   if (braintrustLogger) return braintrustLogger;
@@ -49,6 +51,27 @@ export function getWrappedOpenAI(): OpenAI {
   }
   
   return wrappedOpenAI;
+}
+
+export function getWrappedAnthropic(): Anthropic {
+  if (wrappedAnthropic) return wrappedAnthropic;
+
+  // Initialize logger first
+  initBraintrust();
+
+  const baseClient = new Anthropic({
+    apiKey: process.env.ANTHROPIC_API_KEY,
+  });
+
+  if (braintrustLogger) {
+    wrappedAnthropic = wrapAnthropic(baseClient) as Anthropic;
+    console.log('Anthropic client wrapped with Braintrust');
+  } else {
+    wrappedAnthropic = baseClient;
+    console.log('Using unwrapped Anthropic client (no Braintrust)');
+  }
+
+  return wrappedAnthropic;
 }
 
 export function getBraintrustLogger() {

@@ -1,15 +1,18 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useConversations } from '@/hooks/useConversations';
 import Sidebar from '@/components/sidebar/Sidebar';
 import ChatContainer from '@/components/chat/ChatContainer';
+import DemoModal, { type DemoOptions } from '@/components/sidebar/DemoModal';
 
 export default function Home() {
   const { conversations, createConversation, deleteConversation, isLoading } = useConversations();
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [isDemoRunning, setIsDemoRunning] = useState(false);
+  const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
   const [demoResult, setDemoResult] = useState<string | null>(null);
+  const demoAbortRef = useRef<AbortController | null>(null);
   
   // Auto-create first conversation and set it active
   useEffect(() => {
@@ -34,11 +37,25 @@ export default function Home() {
     }
   };
   
-  const handleRunDemo = async () => {
+  const handleOpenDemoModal = () => {
+    setIsDemoModalOpen(true);
+  };
+
+  const handleRunDemo = async (options: DemoOptions) => {
+    setIsDemoModalOpen(false);
     setIsDemoRunning(true);
     setDemoResult(null);
+
+    const controller = new AbortController();
+    demoAbortRef.current = controller;
+
     try {
-      const res = await fetch('/api/demo', { method: 'POST' });
+      const res = await fetch('/api/demo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(options),
+        signal: controller.signal,
+      });
       const data = await res.json();
       if (data.success) {
         setDemoResult(data.message);
@@ -46,10 +63,19 @@ export default function Home() {
         setDemoResult(`Demo failed: ${data.message}`);
       }
     } catch (error) {
-      setDemoResult('Demo failed: Network error');
+      if (controller.signal.aborted) {
+        setDemoResult('Demo cancelled');
+      } else {
+        setDemoResult('Demo failed: Network error');
+      }
     } finally {
+      demoAbortRef.current = null;
       setIsDemoRunning(false);
     }
+  };
+
+  const handleCancelDemo = () => {
+    demoAbortRef.current?.abort();
   };
 
   const handleDeleteConversation = async (id: string) => {
@@ -69,7 +95,8 @@ export default function Home() {
         onSelect={setActiveConversationId}
         onCreate={handleCreateConversation}
         onDelete={handleDeleteConversation}
-        onRunDemo={handleRunDemo}
+        onRunDemo={handleOpenDemoModal}
+        onCancelDemo={handleCancelDemo}
         isDemoRunning={isDemoRunning}
       />
       
@@ -107,6 +134,13 @@ export default function Home() {
           </div>
         )}
       </div>
+
+      {isDemoModalOpen && (
+        <DemoModal
+          onRun={handleRunDemo}
+          onClose={() => setIsDemoModalOpen(false)}
+        />
+      )}
     </div>
   );
 }
