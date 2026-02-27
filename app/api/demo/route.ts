@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
-import { createCompletion } from '@/lib/ai/completion';
+import { createDemoCompletion, type DemoProvider } from '@/lib/ai/demo-completion';
 import { getEmilyConfig } from '@/lib/ai/emily';
 import { tracedWithSpan } from '@/lib/braintrust/tracer';
 import OpenAI from 'openai';
@@ -54,8 +54,16 @@ const SCENARIOS: Scenario[] = [
 ];
 
 function pickRandomScenarios(count: number): Scenario[] {
-  const shuffled = [...SCENARIOS].sort(() => Math.random() - 0.5);
-  return shuffled.slice(0, count);
+  const result: Scenario[] = [];
+  for (let i = 0; i < count; i++) {
+    result.push(SCENARIOS[Math.floor(Math.random() * SCENARIOS.length)]);
+  }
+  return result;
+}
+
+interface LlmCallTracker {
+  count: number;
+  max: number | null;
 }
 
 const runDemoConversation = tracedWithSpan(
@@ -64,11 +72,14 @@ const runDemoConversation = tracedWithSpan(
     span,
     scenario: Scenario,
     config: ReturnType<typeof getEmilyConfig>,
-    caseId: string
+    caseId: string,
+    provider: DemoProvider,
+    tracker: LlmCallTracker,
+    signal: AbortSignal
   ) => {
     if (span) {
       span.log({
-        input: { title: scenario.title, caseId, turnCount: scenario.messages.length },
+        input: { title: scenario.title, caseId, turnCount: scenario.messages.length, provider },
         metadata: { case_id: caseId },
         tags: ['demo'],
       });
@@ -78,44 +89,111 @@ const runDemoConversation = tracedWithSpan(
       { role: 'system', content: config.systemPrompt },
     ];
 
+    let turnsCompleted = 0;
+
     for (const userMessage of scenario.messages) {
+      // Check cancellation and cap before each LLM call
+      if (signal.aborted) break;
+      if (tracker.max !== null && tracker.count >= tracker.max) {
+        break;
+      }
+
       messages.push({ role: 'user', content: userMessage });
 
-      const response = await createCompletion(messages, config, caseId);
+      const response = await createDemoCompletion(messages, config, provider, caseId);
+      tracker.count++;
+      turnsCompleted++;
 
       messages.push({ role: 'assistant', content: response });
     }
 
     if (span) {
       span.log({
-        output: { title: scenario.title, caseId, turns: scenario.messages.length },
+        output: { title: scenario.title, caseId, turns: turnsCompleted },
       });
     }
 
-    return { title: scenario.title, caseId, turns: scenario.messages.length };
+    return { title: scenario.title, caseId, turns: turnsCompleted, error: null };
   }
 );
 
-export async function POST() {
+interface ConversationResult {
+  title: string;
+  caseId: string;
+  turns: number;
+  error: string | null;
+}
+
+export async function POST(request: Request) {
   try {
-    const numConversations = 3 + Math.floor(Math.random() * 3); // 3 to 5
+    // Parse body with defaults for backward compat
+    let numConversations = 3 + Math.floor(Math.random() * 3);
+    let provider: DemoProvider = 'openai';
+    let maxLlmCalls: number | null = null;
+
+    try {
+      const body = await request.json();
+      if (typeof body.numConversations === 'number' && body.numConversations > 0) numConversations = Math.min(body.numConversations, 999);
+      if (body.provider === 'openai' || body.provider === 'anthropic') provider = body.provider;
+      if (typeof body.maxLlmCalls === 'number' && body.maxLlmCalls > 0) maxLlmCalls = body.maxLlmCalls;
+    } catch {
+      // Empty body is fine — use defaults
+    }
+
+    const { signal } = request;
     const scenarios = pickRandomScenarios(numConversations);
     const config = getEmilyConfig();
+    const tracker: LlmCallTracker = { count: 0, max: maxLlmCalls };
 
-    const results = [];
+    const results: ConversationResult[] = [];
+    let failures = 0;
+    let cancelled = false;
 
     // Run conversations sequentially to avoid rate limits
     for (const scenario of scenarios) {
+      if (signal.aborted) {
+        cancelled = true;
+        break;
+      }
+      // Skip remaining scenarios if cap already hit
+      if (tracker.max !== null && tracker.count >= tracker.max) {
+        break;
+      }
+
       const caseId = randomUUID();
-      const result = await runDemoConversation(scenario, config, caseId);
-      results.push(result);
+      try {
+        const result = await runDemoConversation(scenario, config, caseId, provider, tracker, signal);
+        results.push(result);
+      } catch (error) {
+        if (signal.aborted) {
+          cancelled = true;
+          break;
+        }
+        failures++;
+        const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+        console.error(`Demo conversation "${scenario.title}" failed after retries:`, errorMsg);
+        results.push({ title: scenario.title, caseId, turns: 0, error: errorMsg });
+      }
     }
 
-    const totalTurns = results.reduce((sum, r) => sum + r.turns, 0);
+    const successful = results.filter((r) => !r.error);
+    const totalTurns = successful.reduce((sum, r) => sum + r.turns, 0);
+    const providerLabel = provider === 'anthropic' ? 'Anthropic' : 'OpenAI';
+
+    let message: string;
+    if (cancelled) {
+      message = `Cancelled after ${successful.length} conversations with ${totalTurns} total LLM calls via ${providerLabel}`;
+    } else {
+      message = `Generated ${successful.length} conversations with ${totalTurns} total LLM calls via ${providerLabel}`;
+      if (failures > 0) {
+        message += ` (${failures} failed)`;
+      }
+    }
 
     return NextResponse.json({
-      success: true,
-      message: `Generated ${results.length} conversations with ${totalTurns} total LLM calls`,
+      success: successful.length > 0,
+      cancelled,
+      message,
       conversations: results,
     });
   } catch (error) {
