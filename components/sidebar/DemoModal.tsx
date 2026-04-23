@@ -4,7 +4,6 @@ import { useState } from 'react';
 
 export interface DemoOptions {
   numConversations: number;
-  provider: 'openai' | 'anthropic';
   maxLlmCalls?: number;
 }
 
@@ -15,7 +14,6 @@ interface DemoModalProps {
 
 export default function DemoModal({ onRun, onClose }: DemoModalProps) {
   const [numConversations, setNumConversations] = useState('3');
-  const [provider, setProvider] = useState<'openai' | 'anthropic'>('openai');
   const [maxLlmCalls, setMaxLlmCalls] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -23,7 +21,6 @@ export default function DemoModal({ onRun, onClose }: DemoModalProps) {
     const parsed = parseInt(numConversations) || 3;
     const options: DemoOptions = {
       numConversations: Math.max(1, parsed),
-      provider,
     };
     const parsedMax = parseInt(maxLlmCalls);
     if (parsedMax > 0) {
@@ -51,20 +48,6 @@ export default function DemoModal({ onRun, onClose }: DemoModalProps) {
               placeholder="3"
               className="w-full bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-gray-100 placeholder-gray-500 focus:outline-none focus:border-purple-500"
             />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-300 mb-1">
-              Model provider
-            </label>
-            <select
-              value={provider}
-              onChange={(e) => setProvider(e.target.value as 'openai' | 'anthropic')}
-              className="w-full bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-gray-100 focus:outline-none focus:border-purple-500"
-            >
-              <option value="openai">OpenAI</option>
-              <option value="anthropic">Anthropic</option>
-            </select>
           </div>
 
           <div>

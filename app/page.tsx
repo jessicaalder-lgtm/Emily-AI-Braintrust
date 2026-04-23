@@ -5,12 +5,20 @@ import { useConversations } from '@/hooks/useConversations';
 import Sidebar from '@/components/sidebar/Sidebar';
 import ChatContainer from '@/components/chat/ChatContainer';
 import DemoModal, { type DemoOptions } from '@/components/sidebar/DemoModal';
+import SettingsModal, { type Provider } from '@/components/sidebar/SettingsModal';
 
 export default function Home() {
   const { conversations, createConversation, deleteConversation, isLoading } = useConversations();
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [isDemoRunning, setIsDemoRunning] = useState(false);
   const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [provider, setProvider] = useState<Provider>(() => {
+    if (typeof window !== 'undefined') {
+      return (localStorage.getItem('emily-provider') as Provider) || 'openai';
+    }
+    return 'openai';
+  });
   const [demoResult, setDemoResult] = useState<string | null>(null);
   const demoAbortRef = useRef<AbortController | null>(null);
   
@@ -41,6 +49,12 @@ export default function Home() {
     setIsDemoModalOpen(true);
   };
 
+  const handleSaveSettings = (newProvider: Provider) => {
+    setProvider(newProvider);
+    localStorage.setItem('emily-provider', newProvider);
+    setIsSettingsOpen(false);
+  };
+
   const handleRunDemo = async (options: DemoOptions) => {
     setIsDemoModalOpen(false);
     setIsDemoRunning(true);
@@ -53,7 +67,7 @@ export default function Home() {
       const res = await fetch('/api/demo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(options),
+        body: JSON.stringify({ ...options, provider }),
         signal: controller.signal,
       });
       const data = await res.json();
@@ -98,6 +112,7 @@ export default function Home() {
         onRunDemo={handleOpenDemoModal}
         onCancelDemo={handleCancelDemo}
         isDemoRunning={isDemoRunning}
+        onOpenSettings={() => setIsSettingsOpen(true)}
       />
       
       <div className="flex-1 flex flex-col">
@@ -115,7 +130,7 @@ export default function Home() {
           </div>
         )}
         {activeConversationId ? (
-          <ChatContainer conversationId={activeConversationId} />
+          <ChatContainer conversationId={activeConversationId} provider={provider} />
         ) : (
           <div className="flex-1 flex items-center justify-center">
             <div className="text-center">
@@ -139,6 +154,14 @@ export default function Home() {
         <DemoModal
           onRun={handleRunDemo}
           onClose={() => setIsDemoModalOpen(false)}
+        />
+      )}
+
+      {isSettingsOpen && (
+        <SettingsModal
+          provider={provider}
+          onSave={handleSaveSettings}
+          onClose={() => setIsSettingsOpen(false)}
         />
       )}
     </div>
