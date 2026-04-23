@@ -12,7 +12,7 @@ interface UseChatReturn {
   isLoading: boolean;
 }
 
-export function useChat(conversationId: string): UseChatReturn {
+export function useChat(conversationId: string, provider: 'openai' | 'anthropic' = 'openai'): UseChatReturn {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState('');
@@ -69,6 +69,7 @@ export function useChat(conversationId: string): UseChatReturn {
         body: JSON.stringify({
           conversationId,
           message: content,
+          provider,
         }),
       });
       
@@ -128,7 +129,7 @@ export function useChat(conversationId: string): UseChatReturn {
       setError(err instanceof Error ? err.message : 'Failed to send message');
       setIsStreaming(false);
     }
-  }, [conversationId, isStreaming]);
+  }, [conversationId, isStreaming, provider]);
   
   return {
     messages,

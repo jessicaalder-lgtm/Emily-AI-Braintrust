@@ -6,10 +6,11 @@ import ChatInput from './ChatInput';
 
 interface ChatContainerProps {
   conversationId: string;
+  provider?: 'openai' | 'anthropic';
 }
 
-export default function ChatContainer({ conversationId }: ChatContainerProps) {
-  const { messages, sendMessage, isStreaming, streamingContent, error, isLoading } = useChat(conversationId);
+export default function ChatContainer({ conversationId, provider = 'openai' }: ChatContainerProps) {
+  const { messages, sendMessage, isStreaming, streamingContent, error, isLoading } = useChat(conversationId, provider);
   
   if (isLoading) {
     return (

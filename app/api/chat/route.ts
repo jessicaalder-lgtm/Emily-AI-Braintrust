@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { createStreamingResponse } from '@/lib/ai/streaming';
+import { createStreamingResponse, type StreamProvider } from '@/lib/ai/streaming';
 import { buildMessages } from '@/lib/ai/completion';
 import { getEmilyConfig } from '@/lib/ai/emily';
 import { createMessage, updateConversationTimestamp } from '@/lib/db/schema';
@@ -10,7 +10,7 @@ import { tracedWithSpan } from '@/lib/braintrust/tracer';
 // Traced handler for chat requests
 const handleChatRequest = tracedWithSpan(
   'chat-api',
-  async (span, conversationId: string, message: string) => {
+  async (span, conversationId: string, message: string, provider: StreamProvider) => {
     const caseId = randomUUID();
 
     if (span) {
@@ -18,6 +18,7 @@ const handleChatRequest = tracedWithSpan(
         input: {
           conversationId,
           userMessage: message,
+          provider,
         },
         metadata: { case_id: caseId },
         tags: ['chat-request', 'api'],
@@ -34,7 +35,7 @@ const handleChatRequest = tracedWithSpan(
     const messages = await buildMessages(conversationId, message, config);
 
     // Create streaming response with shared caseId
-    const stream = await createStreamingResponse(messages, config, caseId);
+    const stream = await createStreamingResponse(messages, config, caseId, provider);
     
     // Collect the full response in the background to save to database
     const messageId = nanoid();
@@ -74,7 +75,7 @@ const handleChatRequest = tracedWithSpan(
 
 export async function POST(request: NextRequest) {
   try {
-    const { conversationId, message } = await request.json();
+    const { conversationId, message, provider } = await request.json();
 
     if (!conversationId || !message) {
       return new Response(
@@ -83,8 +84,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const resolvedProvider: StreamProvider = (provider === 'anthropic') ? 'anthropic' : 'openai';
+
     // Handle the request with tracing
-    const stream = await handleChatRequest(conversationId, message);
+    const stream = await handleChatRequest(conversationId, message, resolvedProvider);
 
     return new Response(stream, {
       headers: {
